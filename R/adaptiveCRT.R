@@ -18,6 +18,8 @@
 #' @importFrom stats aggregate as.formula binomial complete.cases dnorm dt
 #'   gaussian integrate optimize pnorm poisson pt qnorm qt uniroot
 #' @importFrom utils globalVariables
+#' @importFrom Rcpp sourceCpp
+#' @useDynLib adaptiveCRT, .registration = TRUE
 "_PACKAGE"
 
 # Column names used inside ggplot2 aes() and subset() calls.

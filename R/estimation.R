@@ -763,14 +763,8 @@ print.analysis_plan <- function(x, ...) {
   ngrid <- max(as.integer(control$grid_min),
                ceiling(3 * 2 * span / sqrt(1 - cac^2)) + 1L)
   b <- seq(-span, span, length.out = ngrid) * sqrt(A)
-  prior <- stats::dnorm(b, 0, sqrt(A))
-  prior <- prior / sum(prior)
-  K <- outer(b, cac * b, function(u, v) {
-    stats::dnorm(u, v, sqrt(A * (1 - cac^2)))
-  })
-  # K[j, k] = P(b_t = b_j | b_{t-1} = b_k)
-  K <- sweep(K, 2, colSums(K), "/")
-  list(b = b, prior = prior, K = K)
+  # list(b, prior, K) with K[j, k] = P(b_t = b_j | b_{t-1} = b_k)
+  cpp_posterior_grid(b, A, cac)
 }
 
 # Grid spacing must not exceed the narrowest posterior standard deviation in
@@ -788,8 +782,19 @@ print.analysis_plan <- function(x, ...) {
   .posterior_grid(nuis$A, nuis$cac, control)
 }
 
-# Forward-backward on the grid, for families without a closed form.
+# Forward-backward on the grid, for families without a closed form. Binomial
+# and Poisson use the C++ kernel; any other family (for example one defined in
+# a test) uses the R version below, which is also the reference implementation.
 .posterior_mean_grid <- function(fam, Y, M, ETA, obs, grid) {
+  code <- match(fam$name, c("binomial", "poisson")) - 1L
+  if (length(code) != 1L || is.na(code)) {
+    return(.posterior_mean_grid_r(fam, Y, M, ETA, obs, grid))
+  }
+  storage.mode(Y) <- storage.mode(M) <- storage.mode(ETA) <- "double"
+  cpp_posterior_mean_grid(code, Y, M, ETA, obs, grid$b, grid$prior, grid$K)
+}
+
+.posterior_mean_grid_r <- function(fam, Y, M, ETA, obs, grid) {
   ncl <- nrow(Y)
   Tn <- ncol(Y)
   b <- grid$b
@@ -825,18 +830,11 @@ print.analysis_plan <- function(x, ...) {
 }
 
 # Exact conditional mean for the Gaussian family.
+# For each cluster, ETA + S (S + diag(sigma2 / M))^{-1} (Y / M - ETA) over its
+# observed periods, with S = A * cac^|s - t|.
 .posterior_mean_gaussian <- function(Y, M, ETA, obs, A, cac, sigma2) {
-  Sigma <- A * cac^abs(outer(seq_len(ncol(Y)), seq_len(ncol(Y)), "-"))
-  out <- ETA
-  for (i in seq_len(nrow(Y))) {
-    o <- which(obs[i, ])
-    if (!length(o)) next
-    resid <- Y[i, o] / M[i, o] - ETA[i, o]
-    S <- Sigma[o, o, drop = FALSE]
-    V <- S + diag(sigma2 / M[i, o], length(o))
-    out[i, o] <- ETA[i, o] + drop(S %*% solve(V, resid))
-  }
-  out
+  storage.mode(Y) <- storage.mode(M) <- storage.mode(ETA) <- "double"
+  cpp_posterior_mean_gaussian(Y, M, ETA, obs, A, cac, sigma2)
 }
 
 # =============================================================================

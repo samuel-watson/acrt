@@ -115,6 +115,50 @@ test_that("the gaussian posterior matches a fine grid", {
                tolerance = 1e-6)
 })
 
+test_that("C++ kernels match the R reference implementations", {
+  set.seed(9)
+  n <- 15
+  Tn <- 4
+  M <- matrix(rpois(Tn * n, 30), n, Tn)
+  M[sample(length(M), 8)] <- 0
+  obs <- M > 0
+  ETA <- matrix(rnorm(Tn * n, -1, 0.3), n, Tn)
+  Y <- matrix(rbinom(Tn * n, M, plogis(ETA)), n, Tn)
+
+  # Transition kernel
+  A <- 0.15
+  cac <- 0.6
+  grid <- adaptiveCRT:::.posterior_grid(A, cac, list(span = 6, grid_min = 120L))
+  b <- grid$b
+  prior <- dnorm(b, 0, sqrt(A))
+  K <- outer(b, cac * b, function(u, v) dnorm(u, v, sqrt(A * (1 - cac^2))))
+  expect_equal(grid$prior, prior / sum(prior), tolerance = 1e-12)
+  expect_equal(grid$K, sweep(K, 2, colSums(K), "/"), tolerance = 1e-12)
+
+  # Forward-backward
+  for (family in c("binomial", "poisson")) {
+    fam <- adaptiveCRT:::.estimation_family(family)
+    expect_equal(
+      adaptiveCRT:::.posterior_mean_grid(fam, Y, M, ETA, obs, grid),
+      adaptiveCRT:::.posterior_mean_grid_r(fam, Y, M, ETA, obs, grid),
+      tolerance = 1e-12
+    )
+  }
+
+  # Gaussian closed form, against the original R loop
+  Yg <- M * (ETA + rnorm(Tn * n, 0, 0.3))
+  ref <- ETA
+  Sigma <- A * cac^abs(outer(seq_len(Tn), seq_len(Tn), "-"))
+  for (i in seq_len(n)) {
+    o <- which(obs[i, ])
+    S <- Sigma[o, o, drop = FALSE]
+    V <- S + diag(0.9 / M[i, o], length(o))
+    ref[i, o] <- ETA[i, o] + drop(S %*% solve(V, Yg[i, o] / M[i, o] - ETA[i, o]))
+  }
+  expect_equal(adaptiveCRT:::.posterior_mean_gaussian(Yg, M, ETA, obs, A, cac, 0.9),
+               ref, tolerance = 1e-12)
+})
+
 test_that("individual-level data give the same result as cluster-period data", {
   set.seed(4)
   alloc <- data.frame(cluster = 1:12, sequence = rep(1:2, 6))
